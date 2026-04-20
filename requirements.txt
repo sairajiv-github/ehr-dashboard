@@ -1,7 +1,7 @@
-streamlit==1.33.0
+streamlit
 pandas
 numpy
 matplotlib
 seaborn
-scikit-learn
 scipy
+scikit-learn
