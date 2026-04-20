@@ -1,0 +1,7 @@
+streamlit==1.33.0
+pandas
+numpy
+matplotlib
+seaborn
+scikit-learn
+scipy
