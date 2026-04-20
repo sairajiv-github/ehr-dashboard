@@ -90,7 +90,7 @@ def load_all_data():
     encounters['START'] = pd.to_datetime(
         encounters['START'], utc=True, errors='coerce'
     )
-    encounters['START'] = encounters['START'].dt.tz_localize(None)
+    encounters['START'] = encounters['START'].dt.tz_convert(None)
 
     # ── Aggregate observations → per-patient mean + variance ─────────────────
     obs_num = observations[observations['TYPE'] == 'numeric'].copy()
@@ -186,9 +186,14 @@ def load_all_data():
     X1tr, X1te, y1tr, y1te = train_test_split(
         X_d1, y_d1, test_size=0.2, random_state=RANDOM_SEED, stratify=y_d1
     )
-    X2tr, X2te, y2tr, y2te = train_test_split(
-        X_d2, y_d2, test_size=0.2, random_state=RANDOM_SEED, stratify=y_d2
-    )
+    try:
+        X2tr, X2te, y2tr, y2te = train_test_split(
+            X_d2, y_d2, test_size=0.2, random_state=RANDOM_SEED, stratify=y_d2
+        )
+    except ValueError:
+        X2tr, X2te, y2tr, y2te = train_test_split(
+            X_d2, y_d2, test_size=0.2, random_state=RANDOM_SEED
+        )
 
     return {
         'dataset1': dataset1, 'dataset2': dataset2,
@@ -627,7 +632,7 @@ elif page == "🌊 Data Drift Analysis":
 
     st.dataframe(
         drift_df.style
-        .applymap(color_drift, subset=['Drift Detected'])
+        .map(color_drift, subset=['Drift Detected'])
         .background_gradient(cmap='Reds', subset=['KS Statistic'])
     )
 
