@@ -70,14 +70,20 @@ def load_all_data():
         path = os.path.join(DATA_DIR, fname)
         return pd.read_csv(path, on_bad_lines='skip', low_memory=False, **kw)
 
+    def lcsv_opt(fname, **kw):
+        path = os.path.join(DATA_DIR, fname)
+        if not os.path.exists(path):
+            return None
+        return pd.read_csv(path, on_bad_lines='skip', low_memory=False, **kw)
+
     patients      = lcsv('patients.csv')
-    encounters    = lcsv('encounters.csv')
+    encounters    = lcsv_opt('encounters.csv')
     conditions    = lcsv('conditions.csv')
-    observations  = lcsv('observations.csv')
-    medications   = lcsv('medications.csv')
-    allergies     = lcsv('allergies.csv')
+    observations  = lcsv_opt('observations.csv')
+    medications   = lcsv_opt('medications.csv')
+    allergies     = lcsv_opt('allergies.csv')
     immunizations = lcsv('immunizations.csv')
-    procedures    = lcsv('procedures.csv')
+    procedures    = lcsv_opt('procedures.csv')
 
     # ── Clean conditions (DD-MM-YYYY dates + unnamed cols) ────────────────────
     unnamed = [c for c in conditions.columns if 'Unnamed' in str(c)]
@@ -86,39 +92,42 @@ def load_all_data():
         conditions['START'], format='%d-%m-%Y', errors='coerce'
     )
 
-    # ── Parse encounters ──────────────────────────────────────────────────────
-    encounters['START'] = pd.to_datetime(
-        encounters['START'], utc=True, errors='coerce'
-    )
-    encounters['START'] = encounters['START'].dt.tz_convert(None)
+    # ── Parse encounters (optional) ───────────────────────────────────────────
+    if encounters is not None:
+        encounters['START'] = pd.to_datetime(
+            encounters['START'], utc=True, errors='coerce'
+        )
+        encounters['START'] = encounters['START'].dt.tz_convert(None)
 
-    # ── Aggregate observations → per-patient mean + variance ─────────────────
-    obs_num = observations[observations['TYPE'] == 'numeric'].copy()
-    obs_num['VALUE'] = pd.to_numeric(obs_num['VALUE'], errors='coerce')
-    obs_num.dropna(subset=['VALUE', 'PATIENT', 'DESCRIPTION'], inplace=True)
-    top_obs = obs_num['DESCRIPTION'].value_counts().head(25).index
-    obs_num = obs_num[obs_num['DESCRIPTION'].isin(top_obs)]
-
-    obs_mean = obs_num.groupby(['PATIENT', 'DESCRIPTION'])['VALUE'].mean().unstack()
-    obs_var  = obs_num.groupby(['PATIENT', 'DESCRIPTION'])['VALUE'].var().unstack()
-    obs_mean.columns = [f'obs_mean_{c}' for c in obs_mean.columns]
-    obs_var.columns  = [f'obs_var_{c}'  for c in obs_var.columns]
-    obs_features = (
-        obs_mean.join(obs_var, how='outer')
-        .reset_index()
-        .rename(columns={'PATIENT': 'Id'})
-    )
+    # ── Aggregate observations → per-patient mean + variance (optional) ───────
+    if observations is not None:
+        obs_num = observations[observations['TYPE'] == 'numeric'].copy()
+        obs_num['VALUE'] = pd.to_numeric(obs_num['VALUE'], errors='coerce')
+        obs_num.dropna(subset=['VALUE', 'PATIENT', 'DESCRIPTION'], inplace=True)
+        top_obs = obs_num['DESCRIPTION'].value_counts().head(25).index
+        obs_num = obs_num[obs_num['DESCRIPTION'].isin(top_obs)]
+        obs_mean = obs_num.groupby(['PATIENT', 'DESCRIPTION'])['VALUE'].mean().unstack()
+        obs_var  = obs_num.groupby(['PATIENT', 'DESCRIPTION'])['VALUE'].var().unstack()
+        obs_mean.columns = [f'obs_mean_{c}' for c in obs_mean.columns]
+        obs_var.columns  = [f'obs_var_{c}'  for c in obs_var.columns]
+        obs_features = (
+            obs_mean.join(obs_var, how='outer')
+            .reset_index()
+            .rename(columns={'PATIENT': 'Id'})
+        )
+    else:
+        obs_features = None
 
     # ── Auxiliary per-patient counts ──────────────────────────────────────────
-    med_count   = medications.groupby('PATIENT').size().reset_index(name='med_count').rename(columns={'PATIENT': 'Id'})
-    allergy_cnt = allergies.groupby('PATIENT').size().reset_index(name='allergy_count').rename(columns={'PATIENT': 'Id'})
+    med_count   = medications.groupby('PATIENT').size().reset_index(name='med_count').rename(columns={'PATIENT': 'Id'}) if medications is not None else None
+    allergy_cnt = allergies.groupby('PATIENT').size().reset_index(name='allergy_count').rename(columns={'PATIENT': 'Id'}) if allergies is not None else None
     immun_cnt   = immunizations.groupby('PATIENT').size().reset_index(name='immunization_count').rename(columns={'PATIENT': 'Id'})
-    proc_cnt    = procedures.groupby('PATIENT').size().reset_index(name='procedure_count').rename(columns={'PATIENT': 'Id'})
+    proc_cnt    = procedures.groupby('PATIENT').size().reset_index(name='procedure_count').rename(columns={'PATIENT': 'Id'}) if procedures is not None else None
     enc_agg     = encounters.groupby('PATIENT').agg(
         encounter_count    = ('Id', 'count'),
         mean_encounter_cost= ('TOTAL_CLAIM_COST', 'mean'),
         enc_class_mode     = ('ENCOUNTERCLASS', lambda x: x.mode()[0] if len(x) else np.nan)
-    ).reset_index().rename(columns={'PATIENT': 'Id'})
+    ).reset_index().rename(columns={'PATIENT': 'Id'}) if encounters is not None else None
 
     # ── Define classification target ──────────────────────────────────────────
     top_conds = conditions['DESCRIPTION'].value_counts().head(TOP_N_CONDITIONS).index.tolist()
@@ -138,15 +147,23 @@ def load_all_data():
     df.drop(columns=['BIRTHDATE'], inplace=True)
 
     for aux in [med_count, allergy_cnt, immun_cnt, proc_cnt, enc_agg, obs_features]:
-        df = df.merge(aux, on='Id', how='left')
+        if aux is not None:
+            df = df.merge(aux, on='Id', how='left')
     df = df.merge(patient_target, on='Id', how='inner')
 
-    # ── Temporal split on first encounter date ────────────────────────────────
-    first_enc = (
-        encounters.groupby('PATIENT')['START'].min()
-        .reset_index()
-        .rename(columns={'PATIENT': 'Id', 'START': 'FIRST_ENC'})
-    )
+    # ── Temporal split: use encounter date if available, else condition date ───
+    if encounters is not None:
+        first_enc = (
+            encounters.groupby('PATIENT')['START'].min()
+            .reset_index()
+            .rename(columns={'PATIENT': 'Id', 'START': 'FIRST_ENC'})
+        )
+    else:
+        first_enc = (
+            conditions.groupby('PATIENT')['START'].min()
+            .reset_index()
+            .rename(columns={'PATIENT': 'Id', 'START': 'FIRST_ENC'})
+        )
     df = df.merge(first_enc, on='Id', how='left')
 
     dataset1 = df[df['FIRST_ENC'] <  CUTOFF_DATE].drop(columns=['FIRST_ENC', 'Id']).copy()
@@ -203,8 +220,8 @@ def load_all_data():
         'feature_cols': feature_cols, 'le': le,
         'top_conditions': top_conds,
         'raw': {
-            'patients': patients, 'encounters': encounters,
-            'conditions': conditions, 'observations': observations
+            'patients': patients,
+            'conditions': conditions,
         }
     }
 
